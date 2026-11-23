@@ -1,0 +1,73 @@
+{
+  "manifest_version": "0.3",
+  "name": "de-huishouding",
+  "display_name": "de HuisHouding VvE portal",
+  "version": "1.0.0",
+  "description": "Ask Claude about your VvE: balance, meetings, documents, announcements and financial reports from the de HuisHouding (Twinq) owner portal.",
+  "long_description": "Lets Claude read your VvE owner portal at dehuishouding.twinq.nl on your behalf, so you can ask questions such as \"What is my current balance?\", \"Summarise the minutes of the last owners' meeting\" or \"How does this year's spending compare with the budget?\".\n\nThe extension is read-only: it logs in with your own portal account and only reads pages and documents. It never submits forms or changes anything in the portal. It can save a document to your Downloads folder when you ask for it.\n\nPrivacy: the extension runs entirely on your computer. Your password is stored by Claude Desktop in your operating system's secure storage and is sent only to the portal. What Claude reads from the portal (balances, owner names, documents) becomes part of your conversation with Claude, like anything else you share in a chat.\n\nIt needs Google Chrome or Microsoft Edge on the computer; if neither is installed, a browser is downloaded once (about 150 MB).\n\nThis is an independent project and is not affiliated with de HuisHouding or Twinq.",
+  "author": {
+    "name": "Nikolai Golub"
+  },
+  "license": "ISC",
+  "keywords": ["vve", "twinq", "de huishouding", "hoa", "netherlands"],
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/index.js"],
+      "env": {
+        "TWINQ_USERNAME": "${user_config.username}",
+        "TWINQ_PASSWORD": "${user_config.password}",
+        "TWINQ_BASE_URL": "${user_config.base_url}",
+        "TWINQ_DOWNLOAD_DIR": "${user_config.download_dir}"
+      }
+    }
+  },
+  "user_config": {
+    "username": {
+      "type": "string",
+      "title": "Portal username (gebruikersnaam)",
+      "description": "The username you use to log in at dehuishouding.twinq.nl. Capital letters matter.",
+      "required": true
+    },
+    "password": {
+      "type": "string",
+      "title": "Portal password (wachtwoord)",
+      "description": "Your portal password. Stored securely on this computer and sent only to the portal.",
+      "sensitive": true,
+      "required": true
+    },
+    "base_url": {
+      "type": "string",
+      "title": "Portal address",
+      "description": "Leave as is unless your VvE manager uses a different Twinq portal address.",
+      "default": "https://dehuishouding.twinq.nl",
+      "required": false
+    },
+    "download_dir": {
+      "type": "directory",
+      "title": "Folder for saved documents",
+      "description": "Where documents are stored when you ask Claude to save one. Leave empty to use Downloads/de HuisHouding.",
+      "required": false
+    }
+  },
+  "tools": [
+    { "name": "get_my_balance", "description": "Your VvE account: amounts due, paid and current balance" },
+    { "name": "list_meetings", "description": "Owners' meetings with agenda, minutes and decisions" },
+    { "name": "list_documents", "description": "Important VvE documents" },
+    { "name": "list_announcements", "description": "Announcements from the VvE manager" },
+    { "name": "list_repair_requests", "description": "Repair requests and work orders" },
+    { "name": "get_balance_sheet", "description": "Balance sheet and results for a fiscal year" },
+    { "name": "get_budget_vs_actual", "description": "Actual spending compared with the budget" },
+    { "name": "list_pages", "description": "All pages in the portal menu" },
+    { "name": "get_page", "description": "Read any portal page" },
+    { "name": "get_document", "description": "Read the text of a portal document" },
+    { "name": "save_document", "description": "Save a portal document to your computer" },
+    { "name": "screenshot", "description": "Screenshot of a portal page" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": { "node": ">=20" }
+  }
+}
