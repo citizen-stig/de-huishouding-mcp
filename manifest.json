@@ -4,7 +4,7 @@
   "display_name": "de HuisHouding VvE portal",
   "version": "1.0.0",
   "description": "Ask Claude about your VvE: balance, meetings, documents, announcements and financial reports from the de HuisHouding (Twinq) owner portal.",
-  "long_description": "Lets Claude read your VvE owner portal at dehuishouding.twinq.nl on your behalf, so you can ask questions such as \"What is my current balance?\", \"Summarise the minutes of the last owners' meeting\" or \"How does this year's spending compare with the budget?\".\n\nThe extension is read-only: it logs in with your own portal account and only reads pages and documents. It never submits forms or changes anything in the portal. It can save a document to your Downloads folder when you ask for it.\n\nPrivacy: the extension runs entirely on your computer. Your password is stored by Claude Desktop in your operating system's secure storage and is sent only to the portal. What Claude reads from the portal (balances, owner names, documents) becomes part of your conversation with Claude, like anything else you share in a chat.\n\nIt needs Google Chrome or Microsoft Edge on the computer; if neither is installed, a browser is downloaded once (about 150 MB).\n\nThis is an independent project and is not affiliated with de HuisHouding or Twinq.",
+  "long_description": "Lets Claude read your VvE owner portal at dehuishouding.twinq.nl on your behalf, so you can ask questions such as \"What is my current balance?\", \"Summarise the minutes of the last owners' meeting\" or \"How does this year's spending compare with the budget?\".\n\nThe extension is read-only: it logs in with your own portal account and only reads pages and documents. Login and filter changes can submit portal forms. There are no dedicated tools for payments, votes or repair requests. It can save a document to your Downloads folder when you ask for it.\n\nPrivacy: the extension runs entirely on your computer. Your password is stored by Claude Desktop in your operating system's secure storage and is sent only to the portal. What Claude reads from the portal (balances, owner names, documents) becomes part of your conversation with Claude, like anything else you share in a chat.\n\nIt needs Google Chrome or Microsoft Edge on the computer; if neither is installed, a browser is downloaded once (about 150 MB).\n\nThis is an independent project and is not affiliated with de HuisHouding or Twinq.",
   "author": {
     "name": "Nikolai Golub"
   },
@@ -41,7 +41,7 @@
     "base_url": {
       "type": "string",
       "title": "Portal address",
-      "description": "Leave as is unless your VvE manager uses a different Twinq portal address.",
+      "description": "Trusted HTTPS portal origin, without a path or query. Only requests to this origin are allowed. Change it only if your VvE manager uses another Twinq portal.",
       "default": "https://dehuishouding.twinq.nl",
       "required": false
     },
@@ -68,6 +68,6 @@
   ],
   "compatibility": {
     "platforms": ["darwin", "win32", "linux"],
-    "runtimes": { "node": ">=20" }
+    "runtimes": { "node": ">=22.18.0" }
   }
 }

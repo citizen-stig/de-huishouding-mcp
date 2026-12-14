@@ -19,6 +19,11 @@ export interface Target {
   url?: string;
 }
 
+interface DocumentSource {
+  target: Target;
+  select?: Record<string, string>;
+}
+
 const APP_ID = '610';
 const LOGIN_PATH = '/apex/f?p=TPL:LOGIN_DESKTOP:::::TPL_APP:EPL';
 /** Close the browser after this long without a tool call; the next call starts it again. */
@@ -31,6 +36,8 @@ export class Portal {
   private session?: string;
   private nav?: NavEntry[];
   private docLinks = new Map<string, string>();
+  // Sources survive session renewal; signed document URLs do not.
+  private docSources = new Map<string, DocumentSource>();
   private queue: Promise<unknown> = Promise.resolve();
   private idleTimer?: NodeJS.Timeout;
   /** Set once the portal rejects the credentials, so we never retry them and lock the account. */
@@ -59,10 +66,35 @@ export class Portal {
     if (this.browser && !this.browser.isConnected()) await this.close();
     if (this.page && !this.page.isClosed()) return this.page;
     this.browser ??= await launchBrowser(this.cfg.headless ?? true);
-    this.ctx ??= await this.browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: 'nl-NL' });
-    this.page = await this.ctx.newPage();
-    this.page.setDefaultTimeout(30000);
-    return this.page;
+    if (!this.ctx) {
+      this.ctx = await this.browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: 'nl-NL', serviceWorkers: 'block' });
+    }
+    const page = await this.ctx.newPage();
+    // Playwright routes only intercept the first hop of a browser redirect. Chromium's
+    // Fetch interception pauses every hop, before credentials or session IDs leave.
+    try {
+      const cdp = await this.ctx.newCDPSession(page);
+      cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
+        let allowed = false;
+        try {
+          this.portalUrl(request.url);
+          allowed = true;
+        } catch { /* blocked origin */ }
+        const command = allowed
+          ? cdp.send('Fetch.continueRequest', { requestId })
+          : cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        // The page can close while a request is paused.
+        void command.catch(() => undefined);
+      });
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+      page.setDefaultTimeout(30000);
+      this.page = page;
+      return page;
+    } catch (error) {
+      // Never reuse a page if installing its origin guard failed.
+      await page.close().catch(() => undefined);
+      throw error;
+    }
   }
 
   private isLoginPage(page: Page): boolean {
@@ -99,8 +131,9 @@ export class Portal {
       err ??= await page.locator('.t-Alert, .a-Notification').first().textContent({ timeout: 2000 }).catch(() => null);
       this.authFailure =
         'The portal did not accept the username and password. Check them by logging in at ' + this.cfg.baseUrl +
-        ' in a normal browser, then correct them in Claude Desktop under Settings > Extensions > de HuisHouding > Configure. ' +
-        'No further login attempts will be made until the settings change, to avoid locking the account.' +
+        ' in a normal browser, then correct TWINQ_USERNAME and TWINQ_PASSWORD in your MCP settings or .env file and restart the server. ' +
+        'For the Claude Desktop extension, use Settings > Extensions > de HuisHouding > Configure. ' +
+        'No further login attempts will be made until the server restarts, to avoid locking the account.' +
         (err?.trim() ? ` The portal said: "${err.replace(/\s+/g, ' ').trim().slice(0, 250)}"` : '');
       throw new PortalError(this.authFailure);
     }
@@ -114,13 +147,23 @@ export class Portal {
     await this.login(page);
   }
 
-  private withSession(url: string): string {
+  private portalUrl(value: string): string {
+    const base = new URL(this.cfg.baseUrl);
+    const url = new URL(value, `${base.origin}/apex/`);
+    if (base.protocol !== 'https:' || url.origin !== base.origin || url.username || url.password) {
+      throw new PortalError('Only URLs on the configured HTTPS portal origin (TWINQ_BASE_URL) can be opened.');
+    }
+    return url.href;
+  }
+
+  private withSession(value: string): string {
+    const url = this.portalUrl(value);
     // Rewrite the session segment of f?p=APP:PAGE:SESSION:... to the live one.
     return url.replace(/([?&]p=[^:&]+:[^:&]*:)[^:&]*/, `$1${this.session}`);
   }
 
   private resolveTarget(t: Target): string {
-    if (t.url) return this.withSession(t.url.startsWith('http') ? t.url : `${this.cfg.baseUrl}/apex/${t.url.replace(/^\/?apex\//, '')}`);
+    if (t.url) return this.withSession(t.url.startsWith('apex/') ? `/${t.url}` : t.url);
     if (!t.page) throw new PortalError('Provide either page or url');
     const byName = this.nav?.find((n) => n.name.toLowerCase() === t.page!.toLowerCase() || n.page === t.page);
     let app = APP_ID;
@@ -142,7 +185,7 @@ export class Portal {
       const url = this.resolveTarget(target);
       await page.goto(url, { waitUntil: 'networkidle' });
       if (!this.isLoginPage(page)) {
-        await this.rememberDocLinks(page);
+        await this.rememberDocLinks(page, { target: { ...target } });
         return;
       }
       this.session = undefined;
@@ -151,13 +194,28 @@ export class Portal {
     throw new PortalError('The portal keeps asking to log in again. Try again in a few minutes.');
   }
 
-  private async rememberDocLinks(page: Page): Promise<void> {
+  private rememberDocument(url: string, source: DocumentSource): void {
+    const id = url.match(/AI_LADH_NR:(\d+)/)?.[1];
+    if (!id) return;
+    // Ignore external links shown on a page; they are not portal documents.
+    try {
+      url = this.portalUrl(url);
+    } catch {
+      return;
+    }
+    this.docLinks.set(id, url);
+    this.docSources.set(id, source);
+  }
+
+  private async rememberDocLinks(page: Page, source: DocumentSource): Promise<void> {
     const links = await page.$$eval('a[href*="OPEN_DOC"]', (as) =>
-      as.map((a) => (a.getAttribute('href') ?? '').match(/\('([^']+)'\)/)?.[1]?.replace(/&amp;/g, '&')).filter(Boolean),
+      as.map((a) => {
+        const href = a.getAttribute('href') ?? '';
+        return (href.match(/\('([^']+)'\)/)?.[1] ?? href).replace(/&amp;/g, '&');
+      }).filter(Boolean),
     );
     for (const rel of links as string[]) {
-      const id = rel.match(/AI_LADH_NR:(\d+)/)?.[1];
-      if (id) this.docLinks.set(id, new URL(rel, page.url()).href);
+      this.rememberDocument(new URL(rel, page.url()).href, source);
     }
   }
 
@@ -172,8 +230,35 @@ export class Portal {
     return this.run(async (page) => {
       await this.goto(page, target);
       if (opts.select) await this.applySelects(page, opts.select);
-      return this.readCurrent(page, opts);
+      const content = await this.readCurrent(page, opts);
+      const source = { target: { ...target }, select: opts.select ? { ...opts.select } : undefined };
+      await this.rememberDocLinks(page, source);
+      this.rememberContentDocuments(content, source);
+      return content;
     });
+  }
+
+  private rememberContentDocuments(content: PageContent, source: DocumentSource): void {
+    // Includes links from grid rows not currently rendered in the DOM.
+    for (const region of content.regions) {
+      for (const link of [...region.links, ...region.cards.flatMap((card) => card.link ? [card.link] : [])]) {
+        if (link.kind === 'document') this.rememberDocument(link.url, source);
+      }
+    }
+  }
+
+  private async refreshDocument(page: Page, id: string, source: DocumentSource): Promise<string> {
+    this.docLinks.delete(id);
+    await this.goto(page, source.target);
+    // goto remembers unfiltered links, so discard that candidate before applying filters.
+    this.docLinks.delete(id);
+    if (source.select) await this.applySelects(page, source.select);
+    const content = await extractPage(page, { maxRows: 2000, fetchAllRows: true });
+    await this.rememberDocLinks(page, source);
+    this.rememberContentDocuments(content, source);
+    const url = this.docLinks.get(id);
+    if (!url) throw new PortalError('The document is no longer on its source page. Open its listing again to choose an available document.');
+    return url;
   }
 
   private async applySelects(page: Page, select: Record<string, string>): Promise<void> {
@@ -224,27 +309,49 @@ export class Portal {
   }
 
   private async fetchBinary(url: string): Promise<{ data: Buffer; filename?: string; contentType?: string }> {
-    const resp = await this.ctx!.request.get(this.withSession(url), { maxRedirects: 5, timeout: 60000 });
-    if (!resp.ok()) throw new Error(`HTTP ${resp.status()} fetching ${url}`);
-    const headers = resp.headers();
-    const cd = headers['content-disposition'] ?? '';
-    const fn = cd.match(/filename\*=UTF-8''([^;]+)/)?.[1] ?? cd.match(/filename="?([^";]+)"?/)?.[1];
-    return { data: await resp.body(), filename: fn ? decodeURIComponent(fn) : undefined, contentType: headers['content-type'] };
+    let next = this.withSession(url);
+    let resp;
+    // APIRequestContext follows redirects independently of browser routing. Validate
+    // every hop before requesting it; never forward a signed URL to another origin.
+    for (let redirects = 0; ; redirects++) {
+      resp = await this.ctx!.request.get(next, { maxRedirects: 0, timeout: 60000 });
+      if (![301, 302, 303, 307, 308].includes(resp.status())) break;
+      const location = resp.headers().location;
+      await resp.dispose();
+      if (!location || redirects >= 5) throw new PortalError('The document redirected too many times or returned an invalid redirect.');
+      next = this.portalUrl(new URL(location, next).href);
+    }
+    try {
+      if (!resp.ok()) throw new Error(`HTTP ${resp.status()} fetching document`);
+      const headers = resp.headers();
+      const cd = headers['content-disposition'] ?? '';
+      const fn = cd.match(/filename\*=UTF-8''([^;]+)/)?.[1] ?? cd.match(/filename="?([^";]+)"?/)?.[1];
+      return { data: await resp.body(), filename: fn ? decodeURIComponent(fn) : undefined, contentType: headers['content-type'] };
+    } finally {
+      await resp.dispose();
+    }
   }
 
-  /** Downloads a document by id (AI_LADH_NR) or URL. Ids must have been seen on a page in this session. */
+  /** Downloads a document, revisiting its source for a fresh signed link after session renewal. */
   async getDocument(ref: { docId?: string; url?: string }): Promise<{ data: Buffer; filename?: string; contentType?: string }> {
     return this.run(async (page) => {
+      if (ref.url) this.portalUrl(ref.url);
+      const id = ref.url ? ref.url.match(/AI_LADH_NR:(\d+)/)?.[1] : ref.docId;
+      const source = id ? this.docSources.get(id) : undefined;
       await this.ensureLoggedIn(page);
-      let url = ref.url;
-      if (!url && ref.docId) url = this.docLinks.get(ref.docId);
+      let url = id ? this.docLinks.get(id) : undefined;
+      if (!url && id && source) url = await this.refreshDocument(page, id, source);
+      url ??= ref.url;
       if (!url) throw new PortalError(`Unknown document id ${ref.docId}. Open the page listing it first (get_page / list_documents) so its link is known, then retry.`);
       const res = await this.fetchBinary(url);
       if (/text\/html/.test(res.contentType ?? '')) {
-        // Session probably expired: log in again and retry once.
+        // Changing only the session id leaves an invalid checksum. Revisit the listing
+        // within this queued operation (calling getPage here would deadlock the queue).
         this.session = undefined;
         await this.login(page);
-        const retry = await this.fetchBinary(url);
+        if (!id || !source) throw new PortalError('The document session expired and its source page is unknown. Open the page listing the document, then retry.');
+        const freshUrl = await this.refreshDocument(page, id, source);
+        const retry = await this.fetchBinary(freshUrl);
         if (/text\/html/.test(retry.contentType ?? '')) {
           throw new PortalError('The portal session was renewed and the document link is no longer valid. Open the page that lists the document again (get_page / list_documents), then retry.');
         }
@@ -269,5 +376,6 @@ export class Portal {
     this.ctx = undefined;
     this.page = undefined;
     this.session = undefined;
+    this.docLinks.clear();
   }
 }

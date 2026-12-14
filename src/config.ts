@@ -23,8 +23,12 @@ export interface Config {
  * Reads a setting. Claude Desktop passes optional settings the user left empty as the
  * literal placeholder ("${user_config.x}"), so treat those as unset.
  */
-function env(name: string): string {
-  const v = (process.env[name] ?? '').trim();
+function env(name: string, trim = true): string {
+  const raw = process.env[name] ?? '';
+  const v = trim ? raw.trim() : raw;
+  // Only the extension's exact password placeholder is special. Other strings that
+  // resemble interpolation syntax can still be valid passwords.
+  if (name === 'TWINQ_PASSWORD') return v === '${user_config.password}' ? '' : v;
   return /^\$\{.*\}$/.test(v) ? '' : v;
 }
 
@@ -43,20 +47,24 @@ export function loadConfig(): Config {
   let baseUrl = (env('TWINQ_BASE_URL') || DEFAULT_BASE_URL).replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(baseUrl)) baseUrl = `https://${baseUrl}`;
   const username = env('TWINQ_USERNAME');
-  const password = env('TWINQ_PASSWORD');
+  const password = env('TWINQ_PASSWORD', false);
 
   const missing = [!username && 'username', !password && 'password'].filter(Boolean);
   let problem: string | undefined;
   if (missing.length) {
     problem =
       `The portal ${missing.join(' and ')} ${missing.length > 1 ? 'have' : 'has'} not been filled in. ` +
-      'In Claude Desktop, open Settings > Extensions > de HuisHouding > Configure, enter the login details ' +
-      'you use on the portal website and save.';
+      'Set TWINQ_USERNAME and TWINQ_PASSWORD in your MCP server settings or .env file, then restart the server. ' +
+      'For the Claude Desktop extension, use Settings > Extensions > de HuisHouding > Configure.';
   } else {
     try {
-      new URL(baseUrl);
+      const url = new URL(baseUrl);
+      if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+        throw new Error('Expected an HTTPS origin');
+      }
+      baseUrl = url.origin;
     } catch {
-      problem = `The portal address "${baseUrl}" is not a valid web address. It should look like ${DEFAULT_BASE_URL}.`;
+      problem = `The portal address must be an HTTPS origin without a path, query or embedded credentials, for example ${DEFAULT_BASE_URL}.`;
     }
   }
 
